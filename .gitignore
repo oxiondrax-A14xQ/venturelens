@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Raw source exports (rebuild with src/data_prep.py, see README)
+data_raw/
+
+# Trained artifacts are rebuilt by `python -m src.train`
+models/*.joblib
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.env

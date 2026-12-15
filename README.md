@@ -1,150 +1,174 @@
-# VentureLens — Startup Success Model (real data, expanded)
+# VentureLens
 
-An end-to-end app estimating a startup's probability of a **recorded
-positive outcome**, trained on real, historical data from two independent
-public sources, with a Streamlit dashboard for both prediction and
-exploratory visual analysis.
+[![CI](https://github.com/oxiondrax-A14xQ/venturelens/actions/workflows/ci.yml/badge.svg)](https://github.com/oxiondrax-A14xQ/venturelens/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.12-blue)
+![scikit-learn](https://img.shields.io/badge/scikit--learn-ML-orange)
+![FastAPI](https://img.shields.io/badge/FastAPI-API-009688)
+![Streamlit](https://img.shields.io/badge/Streamlit-dashboard-FF4B4B)
 
-## Data sources
+Can you tell, from a startup's funding history alone, whether it is likely to
+get acquired, IPO, or at least survive? VentureLens is my attempt at answering
+that with real data: an end-to-end pipeline that goes from raw Crunchbase
+exports to a calibrated model, a REST API, and an interactive dashboard.
 
-1. **[2015 Crunchbase data export](https://github.com/notpeter/crunchbase-data)**
-   — companies, funding rounds, and investments for ~66k startups.
-   CC-BY-NC 4.0 (non-commercial use only, per Crunchbase's Terms of
-   Service).
-2. **[Our World in Data CO2 & energy dataset](https://github.com/owid/co2-data)**
-   — used here only for its GDP and population columns, by country and
-   year (originally World Bank / Maddison Project Database sourced).
-   CC BY 4.0. Joined onto each company by home country and founding year.
+**Stack:** pandas · scikit-learn · FastAPI · Streamlit · Plotly · Docker
 
-`src/data_prep.py` is the ETL step that turns the raw exports in
-`data_raw/` (not included in this bundle — see "Rebuilding the dataset"
-below) into the cleaned, feature-engineered `data/startups.csv` that's
-checked in.
+## Results
 
-## Features (25 columns)
+Evaluated on a **time-based holdout** (companies founded in 2012 or later,
+model trained only on older companies), so the score reflects predicting
+forward in time rather than interpolating within it.
 
-| Group | Features |
-|---|---|
-| Company fundamentals | `industry`, `num_categories`, `country`, `state_code`, `region`, `founded_year` |
-| Funding scale | `funding_total_usd`, `funding_rounds`, `avg_round_size_usd` |
-| Funding timing | `time_to_first_funding_days`, `funding_span_days` |
-| Financing mix | `num_round_types`, `has_seed`, `has_venture`, `has_angel`, `has_private_equity`, `has_debt_financing`, `has_grant`, `has_equity_crowdfunding`, `has_convertible_note` |
-| Investors | `investor_count`, `foreign_investor_pct` |
-| Home-country macro | `gdp_per_capita_usd`, `population` |
-| Target | `success` (0/1) |
+| Model | ROC-AUC | PR-AUC | Brier |
+|---|---|---|---|
+| Random Forest + isotonic calibration (selected) | **0.796** | 0.974 | 0.068 |
+| Logistic Regression (baseline) | 0.759 | 0.968 | 0.069 |
 
-All features are point-in-time or derivable from records that existed
-before the outcome — nothing that would only be known after the fact.
+Trained on ~36,500 companies. The positive class is ~91% of the data, which is
+why I report ROC-AUC / PR-AUC / Brier instead of accuracy: predicting
+"success" for everyone would already be 91% accurate and completely useless.
 
-## Label & class balance
+## Data
+
+1. **[Crunchbase 2015 data export](https://github.com/notpeter/crunchbase-data)**
+   (companies, funding rounds, investments for ~66k startups). CC-BY-NC 4.0,
+   non-commercial use only.
+2. **[Our World in Data CO2 & energy dataset](https://github.com/owid/co2-data)**,
+   used only for GDP and population by country and year (World Bank / Maddison
+   Project sourced). CC BY 4.0. Joined onto each company by home country and
+   founding year.
+
+`src/data_prep.py` is the ETL step that turns the raw exports into the cleaned,
+feature-engineered `data/startups.csv` that is checked into the repo.
+
+### Label
 
 The raw `status` field has four values: `operating`, `acquired`, `ipo`,
-`closed`. `success` is derived as:
+`closed`.
 
 | status | rule | success |
 |---|---|---|
 | acquired / ipo | always | 1 |
 | closed | always | 0 |
 | operating | founded ≥ 2 years before the Dec 2015 snapshot | 1 (survival milestone) |
-| operating | founded < 2 years before the snapshot | **dropped** — outcome not yet knowable |
+| operating | founded < 2 years before the snapshot | dropped (outcome not knowable yet) |
 
-After cleaning, **~36,500 companies** remain and the label is
-**imbalanced (~91% success)** — most tracked startups in this kind of
-dataset are still operating. The model is evaluated on ROC-AUC, PR-AUC,
-and Brier score rather than accuracy, since accuracy alone would look
-good just by predicting the majority class.
+### Features (24 + target)
 
-## Model
+| Group | Features |
+|---|---|
+| Company | `industry`, `num_categories`, `country`, `state_code`, `region`, `founded_year` |
+| Funding scale | `funding_total_usd`, `funding_rounds`, `avg_round_size_usd` |
+| Funding timing | `time_to_first_funding_days`, `funding_span_days` |
+| Financing mix | `num_round_types`, `has_seed`, `has_venture`, `has_angel`, `has_private_equity`, `has_debt_financing`, `has_grant`, `has_equity_crowdfunding`, `has_convertible_note` |
+| Investors | `investor_count`, `foreign_investor_pct` |
+| Home-country macro | `gdp_per_capita_usd`, `population` |
 
-`src/train.py` trains and compares two candidates on a **time-based
-holdout** (the newest 20% of founding years, not a random split) and
-keeps whichever has the higher ROC-AUC:
+Everything is derivable from records that existed before the outcome, so there
+is no target leakage from post-outcome fields.
 
-- **Random Forest** with isotonic probability calibration (currently
-  wins: ROC-AUC ≈ 0.80 vs. ≈ 0.76 for the baseline)
-- **Logistic Regression** — an interpretable baseline
+## Project structure
 
-Both models' metrics, ROC curves, and confusion matrices are saved to
-`models/metadata.joblib` and rendered in the dashboard's **Model** tab, so
-the comparison is visible, not just asserted.
-
-## Rebuilding the dataset
-
-`data_raw/` (the original Crunchbase + OWID CSVs) isn't included in this
-bundle — the Crunchbase license is non-commercial/redistribution-sensitive
-beyond what's needed to run this demo. To rebuild from scratch:
-
-```bash
-mkdir data_raw
-# From notpeter/crunchbase-data:
-curl -o data_raw/companies.csv https://raw.githubusercontent.com/notpeter/crunchbase-data/master/companies.csv
-curl -o data_raw/rounds.csv https://raw.githubusercontent.com/notpeter/crunchbase-data/master/rounds.csv
-curl -o data_raw/investments.csv https://raw.githubusercontent.com/notpeter/crunchbase-data/master/investments.csv
-# From owid/co2-data:
-curl -o data_raw/owid_co2_data.csv https://raw.githubusercontent.com/owid/co2-data/master/owid-co2-data.csv
-
-python -m src.data_prep   # data_raw/*.csv -> data/startups.csv
-python -m src.train       # data/startups.csv -> models/*.joblib
+```
+venturelens/
+├── api/main.py          FastAPI service: /predict plus /stats/* endpoints
+├── dashboard/app.py     Streamlit app (Predict · Data Insights · Model tabs)
+├── data/startups.csv    cleaned training data (output of data_prep.py)
+├── src/
+│   ├── data_prep.py     raw Crunchbase + OWID CSVs -> data/startups.csv
+│   └── train.py         trains and compares models, writes models/*.joblib
+├── tests/               unit tests (pytest), run in CI on every push
+├── Dockerfile, Dockerfile.streamlit, docker-compose.yml
+└── requirements.txt
 ```
 
-(`data/startups.csv`, the cleaned/derived output, **is** included, so you
-don't need to do this just to run the app.)
-
-## Run locally
+## Run it
 
 ```bash
 python -m venv .venv
-.venv\\Scripts\\activate
+.venv\Scripts\activate          # Windows  (source .venv/bin/activate on macOS/Linux)
 pip install -r requirements.txt
-python -m src.train
+
+python -m src.train              # ~1-2 min, writes models/model.joblib
 uvicorn api.main:app --reload --port 8000
-streamlit run dashboard/app.py
+streamlit run dashboard/app.py   # in a second terminal
 ```
 
-Or run both services with Docker:
+Or with Docker (trains the model during the image build):
 
 ```bash
 docker compose up --build
 ```
 
-Open Streamlit at `http://localhost:8501` and the API docs at
-`http://localhost:8000/docs`.
+Dashboard: http://localhost:8501 · API docs: http://localhost:8000/docs
+
+### Example request
+
+```bash
+curl -X POST localhost:8000/predict -H "Content-Type: application/json" -d '{
+  "industry": "Software", "country": "IND", "founded_year": 2012,
+  "total_funding_usd": 2000000, "funding_rounds": 2, "investor_count": 3,
+  "has_seed": true, "has_venture": true
+}'
+```
+
+```json
+{"probability": 0.9444, "risk_label": "Lower risk",
+ "peer_stats": {"industry_bucket": "Software", "country_bucket": "IND",
+                "peer_success_rate": 0.958, "peer_n": 48, "overall_success_rate": 0.912}}
+```
 
 ## Dashboard
 
-Three tabs:
+- **Predict**: enter a startup's details and get a calibrated probability, a
+  risk label, and a comparison against its industry + country peers.
+- **Data Insights**: success rate by industry, a country choropleth, founding
+  volume vs. success rate over time, and funding decile vs. success rate.
+- **Model**: model comparison table, ROC curves, confusion matrix, and feature
+  importances.
 
-- **Predict** — fill in a startup's features, get a calibrated probability,
-  risk label, and a peer-comparison bar chart (industry+country success
-  rate vs. overall).
-- **Data Insights** — success rate by industry (bar), by country
-  (choropleth map), founding volume & success rate over time (combo
-  chart), and funding size vs. success rate (bar).
-- **Model** — model comparison table, ROC curves for both candidates,
-  confusion matrix, and a feature-importance chart.
+## Rebuilding the dataset
 
-## API
+The raw exports aren't committed (the Crunchbase license is
+redistribution-sensitive). To rebuild `data/startups.csv` from scratch:
 
-`POST /predict` returns a calibrated probability, risk label, and peer
-stats. `GET /industries` lists valid categories. `GET /stats/model`,
-`/stats/industries`, `/stats/countries`, `/stats/timeline`, and
-`/stats/funding` back the dashboard's charts and can be queried directly
-too (e.g. `curl localhost:8000/stats/industries`).
+```bash
+mkdir data_raw
+curl -o data_raw/companies.csv   https://raw.githubusercontent.com/notpeter/crunchbase-data/master/companies.csv
+curl -o data_raw/rounds.csv      https://raw.githubusercontent.com/notpeter/crunchbase-data/master/rounds.csv
+curl -o data_raw/investments.csv https://raw.githubusercontent.com/notpeter/crunchbase-data/master/investments.csv
+curl -o data_raw/owid_co2_data.csv https://raw.githubusercontent.com/owid/co2-data/master/owid-co2-data.csv
+
+python -m src.data_prep
+python -m src.train
+```
+
+## Tests
+
+```bash
+pip install pytest httpx
+pytest -q
+```
 
 ## Limitations
 
-- **Old snapshot**: Crunchbase data is from December 2015; nothing about a
-  company's trajectory since then is reflected. The OWID macro data is
-  more current but only used for the company's founding-year context.
-- **Reporting bias**: Crunchbase is self-reported/community-maintained and
-  skews toward VC-backed, US/English-speaking startups. "Closed" is almost
-  certainly under-reported relative to reality.
-- **Survival ≠ success**: treating "still operating after 2 years" as a
-  success is a simplification — see the Label section above.
-- **Some engineered dates are noisy**: a small share of raw funding dates
-  predate the recorded founding date (data-entry errors in the source
-  export); `time_to_first_funding_days` and `funding_span_days` outside a
-  0–10-year window are treated as missing rather than used as-is.
-- **Associations, not causation**: predictions and feature importances are
-  statistical patterns in historical data, not causal claims, forecasts,
-  or investment advice.
+- **Old snapshot.** The Crunchbase data stops in December 2015.
+- **Reporting bias.** Crunchbase is community-maintained and skews toward
+  VC-backed, US / English-speaking startups. Closures are almost certainly
+  under-reported.
+- **Survival ≠ success.** Counting "still operating after 2 years" as a success
+  is a simplification (see the label table).
+- **Noisy dates.** Some funding dates precede the founding date in the source.
+  Gaps outside a 0 to 10 year window are treated as missing.
+- **Associations, not causation.** Nothing here is a forecast or investment
+  advice.
+
+## What I'd do next
+
+- Try gradient boosting (LightGBM / XGBoost) and SHAP values for per-prediction
+  explanations.
+- Swap the 2-year survival rule for a proper survival model (time-to-event).
+
+## License
+
+Code is MIT. The Crunchbase-derived data in `data/` stays under CC-BY-NC 4.0.
