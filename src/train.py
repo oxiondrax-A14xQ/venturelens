@@ -14,7 +14,7 @@ Saves:
                               dashboard use to render charts.
 """
 
-import json
+from pathlib import Path
 
 import joblib
 import numpy as np
@@ -60,6 +60,10 @@ BINARY_FEATURES = [
 ]
 CATEGORICAL_FEATURES = ["industry", "country"]
 TARGET = "success"
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA_PATH = ROOT / "data" / "startups.csv"
+MODELS_DIR = ROOT / "models"
 
 TOP_N_INDUSTRIES = 30
 TOP_N_COUNTRIES = 25
@@ -119,8 +123,31 @@ def evaluate(pipeline, X_test, y_test) -> dict:
     }
 
 
+def rf_feature_importances(calibrated: CalibratedClassifierCV) -> np.ndarray:
+    """Average impurity importances of the RF fitted inside each CV fold of
+    the calibrator (sklearn keeps one fitted base estimator per fold)."""
+    return np.mean(
+        [cc.estimator.feature_importances_ for cc in calibrated.calibrated_classifiers_],
+        axis=0,
+    )
+
+
+def country_macro_lookup(df: pd.DataFrame) -> dict:
+    """Most recent GDP per capita / population seen per country. The API
+    uses this so a prediction for e.g. IND gets India's macro context
+    instead of a global median."""
+    latest = (
+        df.dropna(subset=["gdp_per_capita_usd"])
+        .sort_values("founded_year")
+        .groupby("country")[["gdp_per_capita_usd", "population"]]
+        .last()
+    )
+    return latest.to_dict(orient="index")
+
+
 def main():
-    df = pd.read_csv("data/startups.csv")
+    df = pd.read_csv(DATA_PATH)
+    macro_by_country = country_macro_lookup(df)
     df = bucket_rare_categories(df)
 
     train_df, test_df, cutoff_year = time_based_split(df)
@@ -175,12 +202,7 @@ def main():
     )
     clf = winner["pipeline"].named_steps["clf"]
     if winner_name == "random_forest":
-        importances = np.mean(
-            [est.feature_importances_ for est in clf.calibrated_classifiers_[0].estimator.estimators_]
-            if hasattr(clf.calibrated_classifiers_[0], "estimator")
-            else [c.estimator.feature_importances_ for c in clf.calibrated_classifiers_],
-            axis=0,
-        )
+        importances = rf_feature_importances(clf)
     else:
         importances = np.abs(clf.coef_[0])
     importances = importances / importances.sum()
@@ -238,6 +260,7 @@ def main():
         "valid_industries": sorted(df["industry"].unique().tolist()),
         "valid_countries": sorted(df["country"].unique().tolist()),
         "overall_success_rate": float(df[TARGET].mean()),
+        "country_macro": macro_by_country,
         "peer_stats": peer_stats.to_dict(orient="records"),
         "industry_stats": industry_stats,
         "country_stats": country_stats,
@@ -250,8 +273,9 @@ def main():
         "cutoff_year": cutoff_year,
     }
 
-    joblib.dump(winner["pipeline"], "models/model.joblib")
-    joblib.dump(metadata, "models/metadata.joblib")
+    MODELS_DIR.mkdir(exist_ok=True)
+    joblib.dump(winner["pipeline"], MODELS_DIR / "model.joblib", compress=3)
+    joblib.dump(metadata, MODELS_DIR / "metadata.joblib")
     print("Saved models/model.joblib and models/metadata.joblib")
 
 

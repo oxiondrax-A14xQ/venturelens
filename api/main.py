@@ -21,8 +21,9 @@ import pandas as pd
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-MODEL_PATH = Path("models/model.joblib")
-METADATA_PATH = Path("models/metadata.joblib")
+MODELS_DIR = Path(__file__).resolve().parents[1] / "models"
+MODEL_PATH = MODELS_DIR / "model.joblib"
+METADATA_PATH = MODELS_DIR / "metadata.joblib"
 
 app = FastAPI(
     title="VentureLens API",
@@ -166,6 +167,10 @@ def predict(req: PredictRequest):
 
     industry_bucket = bucket(req.industry, metadata["valid_industries"])
     country_bucket = bucket(req.country, metadata["valid_countries"])
+    # Home-country macro context, looked up from the training data. Older
+    # model files won't have this key, and unseen countries fall back to
+    # the pipeline's median imputer.
+    macro = metadata.get("country_macro", {}).get(req.country.upper(), {})
 
     row = {
         "founded_year": req.founded_year,
@@ -189,8 +194,8 @@ def predict(req: PredictRequest):
         "num_categories": req.num_categories,
         "investor_count": req.investor_count,
         "foreign_investor_pct": req.foreign_investor_pct,
-        "gdp_per_capita_usd": None,
-        "population": None,
+        "gdp_per_capita_usd": macro.get("gdp_per_capita_usd"),
+        "population": macro.get("population"),
         "has_seed": int(req.has_seed),
         "has_venture": int(req.has_venture),
         "has_angel": int(req.has_angel),
@@ -203,10 +208,6 @@ def predict(req: PredictRequest):
         "country": country_bucket,
     }
 
-    # gdp_per_capita_usd / population aren't collected from the caller (a
-    # single startup doesn't carry country macro data); the pipeline's
-    # median imputer fills them, same as it does for any other missing
-    # numeric feature at training time.
     df_row = pd.DataFrame([row])
     probability = float(model.predict_proba(df_row)[0, 1])
 
